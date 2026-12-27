@@ -1,0 +1,57 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  validate:
+    name: Validate static site
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+
+      - name: Check app.js syntax
+        run: node --check app.js
+
+      - name: Validate latest-release.json and local links
+        run: |
+          python3 - <<'PY'
+          import json
+          import re
+          from pathlib import Path
+
+          root = Path('.')
+          release = json.loads((root / 'latest-release.json').read_text())
+          assert isinstance(release['tag_name'], str) and release['tag_name']
+          assert isinstance(release['assets'], list) and release['assets']
+          for asset in release['assets']:
+              assert asset['name'] and asset['browser_download_url'].startswith('https://')
+
+          html = (root / 'index.html').read_text()
+          refs = set(re.findall(r'(?:href|src)="([^"]+)"', html))
+          missing = []
+          for ref in refs:
+              if ref.startswith(('#', 'http://', 'https://', 'mailto:', 'data:')):
+                  continue
+              if not (root / ref).exists():
+                  missing.append(ref)
+          assert not missing, f'missing local files: {missing}'
+          for required in ('index.html', 'styles.css', 'app.js', 'privacy.html', 'terms.html'):
+              assert (root / required).is_file(), required
+          print(f'ok: {len(refs)} references checked, release {release["tag_name"]}')
+          PY
